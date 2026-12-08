@@ -4,25 +4,11 @@
 
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
-using System.Diagnostics;
-using System.Diagnostics.Eventing.Reader;
-using System.Globalization;
 using System.Linq;
-using System.Net;
 using System.Net.Http;
-using System.Net.Mail;
-using System.Reflection;
-using System.Runtime;
-using System.Text;
-using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Timers;
-using BitFaster.Caching;
 using Jellyfin.Data.Enums;
-using Jellyfin.Extensions.Json;
 using Jellyfin.Plugin.ImdbRatingsNg;
 using Jellyfin.Plugin.ImdbRatingsNg.Configuration;
 using MediaBrowser.Common.Net;
@@ -32,12 +18,10 @@ using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Providers;
-using MediaBrowser.Model.Configuration;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.IO;
 using MediaBrowser.Model.Providers;
 using Microsoft.Extensions.Logging;
-using static MediaBrowser.Providers.Plugins.Imdb.ImdbItemProvider;
 
 namespace MediaBrowser.Providers.Plugins.Imdb
 {
@@ -91,6 +75,7 @@ namespace MediaBrowser.Providers.Plugins.Imdb
                         where TBase : BaseItem, IHasLookupInfo<TLookupInfo>, new()
                         where TLookupInfo : ItemLookupInfo, new()
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var result = new MetadataResult<TBase>
             {
                 QueriedById = true,
@@ -104,7 +89,7 @@ namespace MediaBrowser.Providers.Plugins.Imdb
                 return result;
             }
 
-            float? rating = await _cache.GetRatingAsync(imdbId).ConfigureAwait(false);
+            float? rating = await _cache.GetRatingAsync(imdbId, cancellationToken).ConfigureAwait(false);
 
             _logger.LogInformation("Fetched IMDb rating for ID '{0}': {1}", imdbId, rating);
 
@@ -130,6 +115,7 @@ namespace MediaBrowser.Providers.Plugins.Imdb
 
         public async Task<MetadataResult<Episode>> GetMetadata(EpisodeInfo info, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var result = new MetadataResult<Episode>
             {
                 QueriedById = true,
@@ -138,38 +124,16 @@ namespace MediaBrowser.Providers.Plugins.Imdb
             };
 
             var imdbId = info.GetProviderId(MetadataProvider.Imdb);
-
+            string seriesImdbId = null;
             if (string.IsNullOrWhiteSpace(imdbId) && (Plugin.Instance?.Configuration.EnableEpisodeResolution ?? true))
             {
-                string seriesImdbId = null;
-                if (info.SeriesProviderIds != null)
-                {
-                    info.SeriesProviderIds.TryGetValue(MetadataProvider.Imdb.ToString(), out seriesImdbId);
-                }
-
-                if (!string.IsNullOrWhiteSpace(seriesImdbId) && info.ParentIndexNumber.HasValue && info.IndexNumber.HasValue)
-                {
-                    imdbId = await _cache.GetEpisodeImdbIdAsync(seriesImdbId, info.ParentIndexNumber.Value, info.IndexNumber.Value).ConfigureAwait(false);
-                    if (!string.IsNullOrEmpty(imdbId))
-                    {
-                        _logger.LogInformation(
-                            "Resolved in-memory IMDb ID '{0}' for episode S{1:D2}E{2:D2} of series '{3}' to fetch rating",
-                            imdbId,
-                            info.ParentIndexNumber.Value,
-                            info.IndexNumber.Value,
-                            seriesImdbId);
-                    }
-                }
+                info.SeriesProviderIds?.TryGetValue(MetadataProvider.Imdb.ToString(), out seriesImdbId);
             }
 
-            if (string.IsNullOrWhiteSpace(imdbId))
-            {
-                return result;
-            }
-
-            float? rating = await _cache.GetRatingAsync(imdbId).ConfigureAwait(false);
-
-            _logger.LogInformation("Fetched IMDb rating for ID '{0}': {1}", imdbId, rating);
+            var lookup = await _cache.LookupRatingAsync(
+                new RatingLookup(imdbId, seriesImdbId, info.ParentIndexNumber, info.IndexNumber), cancellationToken).ConfigureAwait(false);
+            float? rating = lookup.Rating;
+            _logger.LogInformation("Fetched IMDb rating for ID '{0}': {1}", lookup.ImdbId, rating);
 
             if (rating.HasValue)
             {
@@ -206,39 +170,43 @@ namespace MediaBrowser.Providers.Plugins.Imdb
             return FetchItemRatingAsync(item, cancellationToken);
         }
 
-        public Task<ItemUpdateType> FetchAsync(Season item, MetadataRefreshOptions options, CancellationToken cancellationToken)
+        public async Task<ItemUpdateType> FetchAsync(Season item, MetadataRefreshOptions options, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             ArgumentNullException.ThrowIfNull(item);
 
-            var episodes = item.GetEpisodes().OfType<Episode>().ToList();
-            if (episodes.Count == 0)
+            var episodes = _libraryManager.GetItemList(new InternalItemsQuery
             {
-                episodes = _libraryManager.GetItemList(new InternalItemsQuery
-                {
-                    ParentId = item.Id,
-                    IncludeItemTypes = new[] { BaseItemKind.Episode },
-                    IsVirtualItem = false
-                }).OfType<Episode>().ToList();
-            }
+                ParentId = item.Id,
+                IncludeItemTypes = new[] { BaseItemKind.Episode },
+                IsVirtualItem = false
+            }).OfType<Episode>().ToList();
 
             var target = Plugin.Instance?.Configuration.RatingTarget ?? RatingTarget.Community;
             int minPercentage = Plugin.Instance?.Configuration.MinEpisodePercentageForSeasonRating ?? 0;
-            var avgRating = SeasonRatingCalculator.CalculateAverageRating(episodes, minPercentage, target);
+            var avgRating = await SeasonRatingCalculator.CalculateImdbAverageRatingAsync(
+                episodes,
+                _cache,
+                _libraryManager,
+                minPercentage,
+                Plugin.Instance?.Configuration.EnableEpisodeResolution ?? true,
+                cancellationToken).ConfigureAwait(false);
             if (avgRating.HasValue && RatingHelper.ApplyRating(item, avgRating, target, _logger))
             {
                 _logger.LogInformation("Calculated average IMDb rating {Rating} for season '{SeasonName}' from episodes", avgRating.Value, item.Name);
-                return Task.FromResult(ItemUpdateType.MetadataEdit);
+                return ItemUpdateType.MetadataEdit;
             }
 
-            return Task.FromResult(ItemUpdateType.None);
+            return ItemUpdateType.None;
         }
 
         private async Task<ItemUpdateType> FetchItemRatingAsync(BaseItem item, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             ArgumentNullException.ThrowIfNull(item);
 
             var imdbId = item.GetProviderId(MetadataProvider.Imdb);
-
+            var lookup = new RatingLookup(imdbId);
             if (string.IsNullOrWhiteSpace(imdbId) && item is Episode episode && (Plugin.Instance?.Configuration.EnableEpisodeResolution ?? true))
             {
                 Series series = null;
@@ -255,36 +223,14 @@ namespace MediaBrowser.Providers.Plugins.Imdb
                     }
                     catch (NullReferenceException)
                     {
-                        // In uninitialized environments, BaseItem.LibraryManager inside Episode.Series may be null
+                        // Episode.Series may be unavailable before the library manager is initialized.
                     }
                 }
 
-                var seriesImdbId = series?.GetProviderId(MetadataProvider.Imdb);
-                var seasonNum = episode.ParentIndexNumber;
-                var episodeNum = episode.IndexNumber;
-
-                if (!string.IsNullOrWhiteSpace(seriesImdbId) && seasonNum.HasValue && episodeNum.HasValue)
-                {
-                    imdbId = await _cache.GetEpisodeImdbIdAsync(seriesImdbId, seasonNum.Value, episodeNum.Value).ConfigureAwait(false);
-                    if (!string.IsNullOrEmpty(imdbId))
-                    {
-                        _logger.LogInformation(
-                            "Resolved in-memory IMDb ID '{0}' for episode '{1}' (S{2:D2}E{3:D2}) of series '{4}' to fetch rating",
-                            imdbId,
-                            episode.Name,
-                            seasonNum.Value,
-                            episodeNum.Value,
-                            series?.Name);
-                    }
-                }
+                lookup = new RatingLookup(null, series?.GetProviderId(MetadataProvider.Imdb), episode.ParentIndexNumber, episode.IndexNumber);
             }
 
-            if (string.IsNullOrWhiteSpace(imdbId))
-            {
-                return ItemUpdateType.None;
-            }
-
-            float? rating = await _cache.GetRatingAsync(imdbId).ConfigureAwait(false);
+            float? rating = (await _cache.LookupRatingAsync(lookup, cancellationToken).ConfigureAwait(false)).Rating;
 
             if (rating.HasValue)
             {

@@ -34,7 +34,7 @@ namespace Jellyfin.Plugin.ImdbRatingsNg.Tasks
             _logger = logger;
         }
 
-        public string Name => "Update IMDb Ratings";
+        public string Name => "Update IMDb Ratings NG";
 
         public string Key => "UpdateImdbRatingsTask";
 
@@ -56,6 +56,7 @@ namespace Jellyfin.Plugin.ImdbRatingsNg.Tasks
 
         public async Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             _logger.LogInformation("Executing task to update IMDb ratings...");
             var query = new InternalItemsQuery
             {
@@ -81,8 +82,8 @@ namespace Jellyfin.Plugin.ImdbRatingsNg.Tasks
             }
 
             // Instantiate the manager once outside the loop
-            var cache = new IMDbRatingsManager(_logger);
-            await cache.PrepareDatabase().ConfigureAwait(false);
+            using var cache = new IMDbRatingsManager(_logger);
+            await cache.PrepareDatabase(cancellationToken).ConfigureAwait(false);
 
             var providerName = "The Internet Movie Database Ratings";
 
@@ -120,6 +121,7 @@ namespace Jellyfin.Plugin.ImdbRatingsNg.Tasks
                 }
 
                 var imdbId = item.GetProviderId(MetadataProvider.Imdb);
+                RatingResult? resolvedRating = null;
 
                 if (item is Episode episode)
                 {
@@ -136,7 +138,9 @@ namespace Jellyfin.Plugin.ImdbRatingsNg.Tasks
 
                             if (!string.IsNullOrEmpty(seriesImdbId) && seasonNum.HasValue && episodeNum.HasValue)
                             {
-                                imdbId = await cache.GetEpisodeImdbIdAsync(seriesImdbId, seasonNum.Value, episodeNum.Value).ConfigureAwait(false);
+                                resolvedRating = await cache.LookupRatingAsync(
+                                    new RatingLookup(null, seriesImdbId, seasonNum.Value, episodeNum.Value), cancellationToken).ConfigureAwait(false);
+                                imdbId = resolvedRating.Value.ImdbId;
                                 if (!string.IsNullOrEmpty(imdbId))
                                 {
                                     episodeResolved++;
@@ -157,7 +161,7 @@ namespace Jellyfin.Plugin.ImdbRatingsNg.Tasks
                 {
                     try
                     {
-                        var rating = await cache.GetRatingAsync(imdbId).ConfigureAwait(false);
+                        var rating = resolvedRating.HasValue ? resolvedRating.Value.Rating : await cache.GetRatingAsync(imdbId, cancellationToken).ConfigureAwait(false);
                         var target = Plugin.Instance?.Configuration.RatingTarget ?? RatingTarget.Community;
 
                         bool ratingUpdated = RatingHelper.ApplyRating(item, rating, target, _logger);
@@ -165,6 +169,10 @@ namespace Jellyfin.Plugin.ImdbRatingsNg.Tasks
                         {
                             await item.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, cancellationToken).ConfigureAwait(false);
                         }
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
                     }
                     catch (Exception ex)
                     {
@@ -175,23 +183,21 @@ namespace Jellyfin.Plugin.ImdbRatingsNg.Tasks
                 ReportProgress();
             }
 
-            if (episodeTotal > 0)
-            {
-                _logger.LogInformation(
-                    "Episode IMDb ID Resolution Summary: {Total} total episodes checked. " +
-                    "{Missing} were missing. " +
-                    "{Resolved} successfully resolved ({Percent:F1}%).",
-                    episodeTotal,
-                    episodeMissingId,
-                    episodeResolved,
-                    episodeMissingId > 0 ? (double)episodeResolved / episodeMissingId * 100.0 : 0.0);
+            _logger.LogInformation(
+                "Episode IMDb ID Resolution Summary: {Total} total episodes checked. " +
+                "{Missing} were missing. " +
+                "{Resolved} successfully resolved ({Percent:F1}%).",
+                episodeTotal,
+                episodeMissingId,
+                episodeResolved,
+                episodeMissingId > 0 ? (double)episodeResolved / episodeMissingId * 100.0 : 0.0);
 
-                await cache.SaveLibraryEpisodeStatsAsync(
-                    episodeTotal,
-                    episodeMissingId,
-                    episodeResolved,
-                    DateTime.UtcNow).ConfigureAwait(false);
-            }
+            await cache.SaveLibraryEpisodeStatsAsync(
+                episodeTotal,
+                episodeMissingId,
+                episodeResolved,
+                DateTime.UtcNow,
+                cancellationToken).ConfigureAwait(false);
 
             _logger.LogInformation("Calculating IMDb ratings for {Count} seasons...", seasons.Count);
 
@@ -221,24 +227,30 @@ namespace Jellyfin.Plugin.ImdbRatingsNg.Tasks
 
                 try
                 {
-                    var episodes = season.GetEpisodes().OfType<Episode>().ToList();
-                    if (episodes.Count == 0)
+                    var episodes = _libraryManager.GetItemList(new InternalItemsQuery
                     {
-                        episodes = _libraryManager.GetItemList(new InternalItemsQuery
-                        {
-                            ParentId = season.Id,
-                            IncludeItemTypes = new[] { BaseItemKind.Episode },
-                            IsVirtualItem = false
-                        }).OfType<Episode>().ToList();
-                    }
+                        ParentId = season.Id,
+                        IncludeItemTypes = new[] { BaseItemKind.Episode },
+                        IsVirtualItem = false
+                    }).OfType<Episode>().ToList();
 
                     var target = Plugin.Instance?.Configuration.RatingTarget ?? RatingTarget.Community;
                     int minPercentage = Plugin.Instance?.Configuration.MinEpisodePercentageForSeasonRating ?? 0;
-                    var avgRating = SeasonRatingCalculator.CalculateAverageRating(episodes, minPercentage, target);
+                    var avgRating = await SeasonRatingCalculator.CalculateImdbAverageRatingAsync(
+                        episodes,
+                        cache,
+                        _libraryManager,
+                        minPercentage,
+                        Plugin.Instance?.Configuration.EnableEpisodeResolution ?? true,
+                        cancellationToken).ConfigureAwait(false);
                     if (avgRating.HasValue && RatingHelper.ApplyRating(season, avgRating, target, _logger))
                     {
                         await season.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, cancellationToken).ConfigureAwait(false);
                     }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
                 }
                 catch (Exception ex)
                 {
@@ -248,6 +260,7 @@ namespace Jellyfin.Plugin.ImdbRatingsNg.Tasks
                 ReportProgress();
             }
 
+            progress.Report(100.0);
             _logger.LogInformation("IMDb ratings update task finished");
         }
     }

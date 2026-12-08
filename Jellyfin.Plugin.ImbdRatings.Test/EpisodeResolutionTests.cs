@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.ImdbRatingsNg;
+using Jellyfin.Plugin.ImdbRatingsNg.Configuration;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Testing;
@@ -55,23 +56,24 @@ namespace Jellyfin.Plugin.ImbdRatingsNg.Test
                                  "invalid\ttt0903747\t1\t3\n";
 
                 using var reader = new StringReader(tsvData);
-                int count = await IMDbRatingsManager.ImportEpisodesAsync(connection, reader);
+                int count = await IMDbRatingsManager.ImportEpisodesAsync(connection, reader, TestContext.Current.CancellationToken);
 
                 Assert.Equal(3, count);
+                await IMDbRatingsManager.WriteCacheMetadataAsync(connection, new PluginConfiguration(), DateTime.UtcNow, TestContext.Current.CancellationToken);
             }
 
             var manager = new IMDbRatingsManager(_logger, _testDbPath);
 
-            var ep1 = await manager.GetEpisodeImdbIdAsync("tt0903747", 1, 1);
+            var ep1 = await manager.GetEpisodeImdbIdAsync("tt0903747", 1, 1, TestContext.Current.CancellationToken);
             Assert.Equal("tt0959621", ep1);
 
-            var ep2 = await manager.GetEpisodeImdbIdAsync("tt0903747", 1, 2);
+            var ep2 = await manager.GetEpisodeImdbIdAsync("tt0903747", 1, 2, TestContext.Current.CancellationToken);
             Assert.Equal("tt0959622", ep2);
 
-            var ep3 = await manager.GetEpisodeImdbIdAsync("tt0903747", 2, 1);
+            var ep3 = await manager.GetEpisodeImdbIdAsync("tt0903747", 2, 1, TestContext.Current.CancellationToken);
             Assert.Equal("tt0959623", ep3);
 
-            var notFound = await manager.GetEpisodeImdbIdAsync("tt0903747", 9, 9);
+            var notFound = await manager.GetEpisodeImdbIdAsync("tt0903747", 9, 9, TestContext.Current.CancellationToken);
             Assert.Null(notFound);
         }
 
@@ -80,9 +82,9 @@ namespace Jellyfin.Plugin.ImbdRatingsNg.Test
         {
             var manager = new IMDbRatingsManager(_logger, _testDbPath);
 
-            Assert.Null(await manager.GetEpisodeImdbIdAsync(string.Empty, 1, 1));
-            Assert.Null(await manager.GetEpisodeImdbIdAsync("invalid", 1, 1));
-            Assert.Null(await manager.GetEpisodeImdbIdAsync("ttNotANumber", 1, 1));
+            Assert.Null(await manager.GetEpisodeImdbIdAsync(string.Empty, 1, 1, TestContext.Current.CancellationToken));
+            Assert.Null(await manager.GetEpisodeImdbIdAsync("invalid", 1, 1, TestContext.Current.CancellationToken));
+            Assert.Null(await manager.GetEpisodeImdbIdAsync("ttNotANumber", 1, 1, TestContext.Current.CancellationToken));
         }
 
         [Fact]
@@ -102,23 +104,24 @@ namespace Jellyfin.Plugin.ImbdRatingsNg.Test
 
                 using (var ratingsReader = new StringReader(ratingsTsv))
                 {
-                    await IMDbRatingsManager.ImportRatingsAsync(connection, ratingsReader);
+                    await IMDbRatingsManager.ImportRatingsAsync(connection, ratingsReader, TestContext.Current.CancellationToken);
                 }
 
                 using (var epReader = new StringReader(episodesTsv))
                 {
-                    await IMDbRatingsManager.ImportEpisodesAsync(connection, epReader);
+                    await IMDbRatingsManager.ImportEpisodesAsync(connection, epReader, TestContext.Current.CancellationToken);
+                    await IMDbRatingsManager.WriteCacheMetadataAsync(connection, new PluginConfiguration(), DateTime.UtcNow, TestContext.Current.CancellationToken);
                 }
             }
 
             var manager = new IMDbRatingsManager(_logger, _testDbPath);
 
             // 1. Resolve episode ID
-            var resolvedId = await manager.GetEpisodeImdbIdAsync("tt0903747", 1, 1);
+            var resolvedId = await manager.GetEpisodeImdbIdAsync("tt0903747", 1, 1, TestContext.Current.CancellationToken);
             Assert.Equal("tt0959621", resolvedId);
 
             // 2. Fetch rating using resolved ID
-            var rating = await manager.GetRatingAsync(resolvedId!);
+            var rating = await manager.GetRatingAsync(resolvedId!, TestContext.Current.CancellationToken);
             Assert.NotNull(rating);
             Assert.Equal(9.0f, rating.Value);
         }
@@ -135,9 +138,9 @@ namespace Jellyfin.Plugin.ImbdRatingsNg.Test
             }
 
             var scanTime = new DateTime(2026, 9, 12, 12, 0, 0, DateTimeKind.Utc);
-            await manager.SaveLibraryEpisodeStatsAsync(100, 30, 25, scanTime);
+            await manager.SaveLibraryEpisodeStatsAsync(100, 30, 25, scanTime, TestContext.Current.CancellationToken);
 
-            var status = await manager.GetStatusAsync();
+            var status = await manager.GetStatusAsync(TestContext.Current.CancellationToken);
 
             Assert.Equal(100, status.LibraryEpisodesTotal);
             Assert.Equal(30, status.LibraryEpisodesMissingId);

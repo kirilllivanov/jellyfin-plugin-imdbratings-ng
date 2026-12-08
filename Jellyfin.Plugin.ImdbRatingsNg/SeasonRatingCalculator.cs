@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using Jellyfin.Plugin.ImdbRatingsNg.Configuration;
+using System.Threading;
+using System.Threading.Tasks;
 using MediaBrowser.Controller.Entities.TV;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Entities;
 
 namespace Jellyfin.Plugin.ImdbRatingsNg
 {
@@ -12,36 +15,44 @@ namespace Jellyfin.Plugin.ImdbRatingsNg
     public static class SeasonRatingCalculator
     {
         /// <summary>
-        /// Calculates the average rating from a collection of episodes.
+        /// Calculates a season average using only ratings found in the IMDb dataset.
         /// </summary>
-        /// <param name="episodes">The episodes to calculate the average from.</param>
-        /// <param name="minPercentage">The minimum percentage (0-100) of rated episodes required.</param>
-        /// <param name="ratingTarget">The rating target field to read episode ratings from.</param>
-        /// <returns>The rounded average rating, or null if no valid ratings are present or threshold is not met.</returns>
-        public static float? CalculateAverageRating(
-            IEnumerable<Episode>? episodes,
+        /// <param name="episodes">The library episodes in the season.</param>
+        /// <param name="cache">The IMDb database.</param>
+        /// <param name="libraryManager">The library manager used to identify parent series.</param>
+        /// <param name="minPercentage">Minimum percentage of episodes with an IMDb rating.</param>
+        /// <param name="resolveMissingIds">Whether missing episode IDs may be resolved.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <returns>The season average, or null when insufficient IMDb ratings exist.</returns>
+        public static async Task<float?> CalculateImdbAverageRatingAsync(
+            IEnumerable<Episode> episodes,
+            IMDbRatingsManager cache,
+            ILibraryManager libraryManager,
             int minPercentage = 0,
-            RatingTarget ratingTarget = RatingTarget.Community)
+            bool resolveMissingIds = true,
+            CancellationToken cancellationToken = default)
         {
-            if (episodes == null)
+            var lookups = new List<RatingLookup>();
+            var seriesIds = new Dictionary<Guid, string?>();
+            foreach (var episode in episodes)
             {
-                return null;
+                cancellationToken.ThrowIfCancellationRequested();
+                var imdbId = episode.GetProviderId(MetadataProvider.Imdb);
+                string? seriesImdbId = null;
+                if (string.IsNullOrWhiteSpace(imdbId) && resolveMissingIds && episode.SeriesId != Guid.Empty)
+                {
+                    if (!seriesIds.TryGetValue(episode.SeriesId, out seriesImdbId))
+                    {
+                        seriesImdbId = (libraryManager.GetItemById(episode.SeriesId) as Series)?.GetProviderId(MetadataProvider.Imdb);
+                        seriesIds[episode.SeriesId] = seriesImdbId;
+                    }
+                }
+
+                lookups.Add(new RatingLookup(imdbId, seriesImdbId, episode.ParentIndexNumber, episode.IndexNumber));
             }
 
-            var episodeList = episodes as IReadOnlyCollection<Episode> ?? episodes.ToList();
-            if (episodeList.Count == 0)
-            {
-                return null;
-            }
-
-            Func<Episode, float?> selector = ratingTarget switch
-            {
-                RatingTarget.Critic => e => e.CriticRating,
-                RatingTarget.Both => e => e.CommunityRating ?? e.CriticRating,
-                _ => e => e.CommunityRating,
-            };
-
-            return CalculateAverageRating(episodeList.Select(selector), episodeList.Count, minPercentage);
+            var results = await cache.GetRatingsAsync(lookups, cancellationToken).ConfigureAwait(false);
+            return CalculateAverageRating(results.Select(result => result.Rating), results.Count, minPercentage);
         }
 
         /// <summary>
@@ -59,7 +70,7 @@ namespace Jellyfin.Plugin.ImdbRatingsNg
             }
 
             var validRatings = ratings
-                .Where(r => r.HasValue && !float.IsNaN(r.Value) && r.Value > 0)
+                .Where(r => r.HasValue && float.IsFinite(r.Value) && r.Value >= 1 && r.Value <= 10)
                 .Select(r => r!.Value)
                 .ToList();
 
@@ -69,6 +80,7 @@ namespace Jellyfin.Plugin.ImdbRatingsNg
             }
 
             int total = totalEpisodeCount > 0 ? totalEpisodeCount : validRatings.Count;
+            minPercentage = Math.Clamp(minPercentage, 0, 100);
             if (minPercentage > 0)
             {
                 double percentage = (double)validRatings.Count / total * 100.0;

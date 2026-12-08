@@ -19,7 +19,7 @@ jobs:
     env:
       PIP_BREAK_SYSTEM_PACKAGES: "true" # added this for local "act" run
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -43,32 +43,60 @@ jobs:
           DOTNET_VERSION="${VERSION_NUM}.x"
           
           # Export to GITHUB_ENV for subsequent steps
-          echo "DOTNET_TARGET=${TARGET_FRAMEWORK}" >> $GITHUB_ENV
-          echo "DOTNET_VERSION=${DOTNET_VERSION}" >> $GITHUB_ENV
+          echo "DOTNET_TARGET=${TARGET_FRAMEWORK}" >> "$GITHUB_ENV"
+          echo "DOTNET_VERSION=${DOTNET_VERSION}" >> "$GITHUB_ENV"
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v5
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: "${{ env.DOTNET_VERSION }}"
+
+      - name: Test in Docker
+        run: >-
+          docker run --rm
+          --user "$(id -u):$(id -g)"
+          -e DOTNET_CLI_HOME=/tmp/dotnet -e NUGET_PACKAGES=/tmp/nuget
+          -v "$PWD:/work" -w /work
+          mcr.microsoft.com/dotnet/sdk:10.0
+          dotnet test --solution Jellyfin.Plugin.Imdb.sln --configuration Release --report-xunit-trx --report-xunit-trx-filename tests.trx --results-directory /work/test-results
+
+      - name: Verify repeated publish in Docker
+        run: >-
+          docker run --rm
+          --user "$(id -u):$(id -g)"
+          -e DOTNET_CLI_HOME=/tmp/dotnet -e NUGET_PACKAGES=/tmp/nuget
+          -v "$PWD:/work" -w /work
+          mcr.microsoft.com/dotnet/sdk:10.0
+          bash tests/verify-publish.sh
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-results
+          path: test-results/*.trx
+          if-no-files-found: ignore
 
       - name: Update build.yaml and create changelog
         id: meta
         run: |-
-          # Get the raw git describe string (e.g., "v3.0.3" or "v3.0.3-5-g1234abc")
-          RAW_DESC=$(git describe --tags)
-          
-          # Remove the leading 'v' if present (e.g., "3.0.3-5-g1234abc")
-          DESC_NO_V="${RAW_DESC#v}"
-          
-          # Split the string at the first hyphen to get just the pure version number (e.g., "3.0.3")
-          # This ensures JPRM gets a valid semantic version even on branch builds
-          CLEAN_VERSION="${DESC_NO_V%%-*}"
-          
+          # Releases use the tag; branch and PR builds work before the first tag exists.
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            CLEAN_VERSION="${GITHUB_REF#refs/tags/v}"
+          else
+            CLEAN_VERSION=$(sed -n 's:.*<VersionPrefix>\(.*\)</VersionPrefix>.*:\1:p' ./Jellyfin.Plugin.ImdbRatingsNg/Jellyfin.Plugin.ImdbRatingsNg.csproj)
+          fi
+
+          if [[ ! "$CLEAN_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "Invalid plugin version: $CLEAN_VERSION"
+            exit 1
+          fi
+
           # This makes the ${CLEAN_VERSION} available to all later steps
-          echo "CLEAN_VERSION=${CLEAN_VERSION}" >> $GITHUB_ENV
+          echo "CLEAN_VERSION=${CLEAN_VERSION}" >> "$GITHUB_ENV"
           
           # This sets the var for OTHER JOBS (gh_release, add_to_repo)
-          echo "version=${CLEAN_VERSION}" >> $GITHUB_OUTPUT
+          echo "version=${CLEAN_VERSION}" >> "$GITHUB_OUTPUT"
           
           echo "Set version in build.yaml to ${CLEAN_VERSION}"
           sed -i "s|^version: .*|version: '${CLEAN_VERSION}'|" ./build.yaml
@@ -77,8 +105,11 @@ jobs:
           sed -i "s|^framework: .*|framework: \"${DOTNET_TARGET}\"|" ./build.yaml
           
           # Safely generate changelog by grabbing the previous tag relative to the current commit
-          PREV_TAG=$(git describe --tags --abbrev=0 HEAD^)
-          COMMIT_RANGE="${PREV_TAG}..HEAD"
+          if PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null); then
+            COMMIT_RANGE="${PREV_TAG}..HEAD"
+          else
+            COMMIT_RANGE="HEAD"
+          fi
           
           echo "Generate changelog for commit range ${COMMIT_RANGE}"
           CHANGELOG=$(git log "$COMMIT_RANGE" --oneline --pretty=format:"- [%h] %s")
@@ -105,11 +136,11 @@ jobs:
         id: git_info
         run: |
           # Use git describe to generate a meaningful name
-          DESC=$(git describe --tags)
-          echo "artifact_name=jellyfin-plugin-imdbratings-ng-${DESC}" >> $GITHUB_OUTPUT
+          DESC=$(git describe --tags --always)
+          echo "artifact_name=jellyfin-plugin-imdbratings-ng-${DESC}" >> "$GITHUB_OUTPUT"
           
       - name: Upload Artifact
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.git_info.outputs.artifact_name }}
           if-no-files-found: error
@@ -126,7 +157,7 @@ jobs:
       contents: write
     steps:
       - name: Download Artifact
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.build.outputs.artifact_name }}
 
@@ -134,14 +165,14 @@ jobs:
         # move changelog to not include it in the release, only use as bodyFile for release description
         run: |-
           mv ./changelog.md /tmp/changelog.md
-          for file in ./*; do
-            md5sum ${file#./} >> ${file%.*}.md5
-            sha256sum ${file#./} >> ${file%.*}.sha256
+          for file in ./*.zip; do
+            md5sum "${file#./}" > "${file%.*}.md5"
+            sha256sum "${file#./}" > "${file%.*}.sha256"
           done
           ls -l
 
       - name: Upload GH Release Assets
-        uses: ncipollo/release-action@v1.20.0
+        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1.21.0
         with:
           artifacts: ./*
           bodyFile: /tmp/changelog.md
@@ -160,20 +191,20 @@ jobs:
       pull-requests: write
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: '0'
           ref: "repository"
 
       - name: Download Artifact
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.build.outputs.artifact_name }}
 
       - name: Update manifest.json
         run: |-
           echo "::group::Installing JPRM"
-          python3 -m pip install jprm
+          python3 -m pip install jprm==1.1.0
           echo "::endgroup::"
 
           RELEASE_TAG="${GITHUB_REF#refs/tags/}"
@@ -205,7 +236,7 @@ jobs:
           git diff --staged --quiet || git commit -m "Update manifest.json for release ${GITHUB_REF#refs/tags/}"
 
       - name: Push changes
-        uses: ad-m/github-push-action@v1.0.0
+        uses: ad-m/github-push-action@881a6320fdb16eb5318c5054f31c218aec2b324c # v1.3.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           branch: repository

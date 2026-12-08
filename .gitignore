@@ -2,5 +2,8 @@ bin/
 obj/
 .vs/
 .idea/
-artifacts
 test-repo/
+
+# Container test reports and release packages
+test-results/
+artifacts/

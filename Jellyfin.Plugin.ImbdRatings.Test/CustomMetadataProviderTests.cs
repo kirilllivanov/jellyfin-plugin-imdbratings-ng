@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.ImdbRatingsNg;
+using Jellyfin.Plugin.ImdbRatingsNg.Configuration;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
@@ -67,12 +68,13 @@ namespace Jellyfin.Plugin.ImbdRatingsNg.Test
 
             using (var ratingsReader = new StringReader(ratingsTsv))
             {
-                await IMDbRatingsManager.ImportRatingsAsync(connection, ratingsReader);
+                await IMDbRatingsManager.ImportRatingsAsync(connection, ratingsReader, TestContext.Current.CancellationToken);
             }
 
             using (var epReader = new StringReader(episodesTsv))
             {
-                await IMDbRatingsManager.ImportEpisodesAsync(connection, epReader);
+                await IMDbRatingsManager.ImportEpisodesAsync(connection, epReader, TestContext.Current.CancellationToken);
+                    await IMDbRatingsManager.WriteCacheMetadataAsync(connection, new PluginConfiguration(), DateTime.UtcNow, TestContext.Current.CancellationToken);
             }
         }
 
@@ -173,6 +175,41 @@ namespace Jellyfin.Plugin.ImbdRatingsNg.Test
 
             Assert.Equal(ItemUpdateType.MetadataEdit, result);
             Assert.Equal(9.0f, episode.CommunityRating);
+        }
+
+        [Fact]
+        public async Task FetchAsync_Season_UsesDatasetRatherThanStoredEpisodeRatings()
+        {
+            await SeedDatabaseAsync();
+            using var manager = new IMDbRatingsManager(_logger, _testDbPath);
+            var library = Substitute.For<ILibraryManager>();
+            var season = new Season { Id = Guid.NewGuid(), Name = "Season 1", CommunityRating = 4.0f };
+            var episode = new Episode { CommunityRating = 1.0f };
+            episode.SetProviderId(MetadataProvider.Imdb, "tt0959621");
+            library.GetItemList(Arg.Is<MediaBrowser.Controller.Entities.InternalItemsQuery>(q =>
+                q.ParentId == season.Id && q.IsVirtualItem == false)).Returns(new MediaBrowser.Controller.Entities.BaseItem[] { episode });
+            using var provider = new ImdbItemProvider(null!, library, null!, null!, null!, _providerLogger, manager);
+
+            var result = await provider.FetchAsync(season, null!, TestContext.Current.CancellationToken);
+
+            Assert.Equal(ItemUpdateType.MetadataEdit, result);
+            Assert.Equal(9.0f, season.CommunityRating);
+            Assert.Equal(1.0f, episode.CommunityRating);
+        }
+
+        [Fact]
+        public async Task FetchAsync_CancelledRequestDoesNotApplyRatings()
+        {
+            await SeedDatabaseAsync();
+            using var manager = new IMDbRatingsManager(_logger, _testDbPath);
+            using var provider = new ImdbItemProvider(null!, null!, null!, null!, null!, _providerLogger, manager);
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+            await cancellation.CancelAsync();
+            var movie = new Movie { CommunityRating = 5.0f };
+            movie.SetProviderId(MetadataProvider.Imdb, "tt0111161");
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => provider.FetchAsync(movie, null!, cancellation.Token));
+            Assert.Equal(5.0f, movie.CommunityRating);
         }
 
         [Fact]

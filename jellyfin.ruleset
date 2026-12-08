@@ -189,4 +189,8 @@
     <!-- disable warning IDISP008: Don't assign member with injected and created disposables -->
     <Rule Id="IDISP008" Action="Info" />
   </Rules>
+  <Rules AnalyzerId="Microsoft.VisualStudio.Threading.Analyzers" RuleNamespace="Microsoft.VisualStudio.Threading.Analyzers">
+    <!-- Preserve existing API names; use the threading analyzer for concurrency checks. -->
+    <Rule Id="VSTHRD200" Action="None" />
+  </Rules>
 </RuleSet>

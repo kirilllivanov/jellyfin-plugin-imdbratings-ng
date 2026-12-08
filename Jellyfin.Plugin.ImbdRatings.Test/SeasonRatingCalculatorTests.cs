@@ -12,7 +12,7 @@ namespace Jellyfin.Plugin.ImbdRatingsNg.Test
         [Fact]
         public void CalculateAverageRating_WithNullList_ReturnsNull()
         {
-            List<Episode>? episodes = null;
+            List<float?>? episodes = null;
             var result = SeasonRatingCalculator.CalculateAverageRating(episodes);
             Assert.Null(result);
 
@@ -24,7 +24,7 @@ namespace Jellyfin.Plugin.ImbdRatingsNg.Test
         [Fact]
         public void CalculateAverageRating_WithEmptyList_ReturnsNull()
         {
-            var episodes = new List<Episode>();
+            var episodes = new List<float?>();
             var result = SeasonRatingCalculator.CalculateAverageRating(episodes);
             Assert.Null(result);
 
@@ -36,10 +36,10 @@ namespace Jellyfin.Plugin.ImbdRatingsNg.Test
         [Fact]
         public void CalculateAverageRating_WithNoRatedEpisodes_ReturnsNull()
         {
-            var episodes = new List<Episode>
+            var episodes = new List<float?>
             {
-                new Episode { CommunityRating = null },
-                new Episode { CommunityRating = null }
+                null,
+                null
             };
             var result = SeasonRatingCalculator.CalculateAverageRating(episodes);
             Assert.Null(result);
@@ -52,9 +52,9 @@ namespace Jellyfin.Plugin.ImbdRatingsNg.Test
         [Fact]
         public void CalculateAverageRating_WithSingleRatedEpisode_ReturnsSameRating()
         {
-            var episodes = new List<Episode>
+            var episodes = new List<float?>
             {
-                new Episode { CommunityRating = 8.4f }
+                8.4f
             };
             var result = SeasonRatingCalculator.CalculateAverageRating(episodes);
             Assert.Equal(8.4f, result);
@@ -63,10 +63,10 @@ namespace Jellyfin.Plugin.ImbdRatingsNg.Test
         [Fact]
         public void CalculateAverageRating_WithMultipleRatedEpisodes_ReturnsCorrectAverage()
         {
-            var episodes = new List<Episode>
+            var episodes = new List<float?>
             {
-                new Episode { CommunityRating = 8.0f },
-                new Episode { CommunityRating = 9.0f }
+                8.0f,
+                9.0f
             };
             var result = SeasonRatingCalculator.CalculateAverageRating(episodes);
             Assert.Equal(8.5f, result);
@@ -75,11 +75,11 @@ namespace Jellyfin.Plugin.ImbdRatingsNg.Test
         [Fact]
         public void CalculateAverageRating_WithPartiallyRatedEpisodes_IgnoresUnratedEpisodes()
         {
-            var episodes = new List<Episode>
+            var episodes = new List<float?>
             {
-                new Episode { CommunityRating = 7.0f },
-                new Episode { CommunityRating = null },
-                new Episode { CommunityRating = 9.0f }
+                7.0f,
+                null,
+                9.0f
             };
             var result = SeasonRatingCalculator.CalculateAverageRating(episodes);
             Assert.Equal(8.0f, result);
@@ -89,11 +89,11 @@ namespace Jellyfin.Plugin.ImbdRatingsNg.Test
         public void CalculateAverageRating_RoundsToSingleDecimalPlace()
         {
             // (8.1 + 8.2 + 8.2) / 3 = 24.5 / 3 = 8.166666... -> rounds to 8.2
-            var episodes = new List<Episode>
+            var episodes = new List<float?>
             {
-                new Episode { CommunityRating = 8.1f },
-                new Episode { CommunityRating = 8.2f },
-                new Episode { CommunityRating = 8.2f }
+                8.1f,
+                8.2f,
+                8.2f
             };
             var result = SeasonRatingCalculator.CalculateAverageRating(episodes);
             Assert.Equal(8.2f, result);
@@ -109,45 +109,16 @@ namespace Jellyfin.Plugin.ImbdRatingsNg.Test
         public void CalculateAverageRating_WithMinPercentage_RespectsThreshold(int minPercentage, float? expectedRating)
         {
             // 4 episodes total, 2 rated (50% rated)
-            var episodes = new List<Episode>
+            var episodes = new List<float?>
             {
-                new Episode { CommunityRating = 7.0f },
-                new Episode { CommunityRating = 9.0f },
-                new Episode { CommunityRating = null },
-                new Episode { CommunityRating = null }
+                7.0f,
+                9.0f,
+                null,
+                null
             };
 
-            var result = SeasonRatingCalculator.CalculateAverageRating(episodes, minPercentage);
+            var result = SeasonRatingCalculator.CalculateAverageRating(episodes, episodes.Count, minPercentage);
             Assert.Equal(expectedRating, result);
-        }
-
-        [Fact]
-        public void CalculateAverageRating_WithCriticRatingTarget_CalculatesFromCriticRating()
-        {
-            var episodes = new List<Episode>
-            {
-                new Episode { CommunityRating = 5.0f, CriticRating = 8.0f },
-                new Episode { CommunityRating = 6.0f, CriticRating = 9.0f }
-            };
-
-            var communityResult = SeasonRatingCalculator.CalculateAverageRating(episodes, 0, RatingTarget.Community);
-            Assert.Equal(5.5f, communityResult);
-
-            var criticResult = SeasonRatingCalculator.CalculateAverageRating(episodes, 0, RatingTarget.Critic);
-            Assert.Equal(8.5f, criticResult);
-        }
-
-        [Fact]
-        public void CalculateAverageRating_WithBothRatingTarget_UsesFallback()
-        {
-            var episodes = new List<Episode>
-            {
-                new Episode { CommunityRating = 8.0f, CriticRating = 8.0f },
-                new Episode { CommunityRating = null, CriticRating = 9.0f }
-            };
-
-            var result = SeasonRatingCalculator.CalculateAverageRating(episodes, 0, RatingTarget.Both);
-            Assert.Equal(8.5f, result);
         }
 
         [Fact]
@@ -199,6 +170,28 @@ namespace Jellyfin.Plugin.ImbdRatingsNg.Test
 
             var movie = new Movie { CommunityRating = 8.0f };
             Assert.False(RatingHelper.ApplyRating(movie, null, RatingTarget.Community));
+        }
+
+        [Theory]
+        [InlineData(float.NaN)]
+        [InlineData(float.PositiveInfinity)]
+        [InlineData(0.0f)]
+        [InlineData(10.1f)]
+        public void ApplyRating_RejectsInvalidRatings(float rating)
+        {
+            var movie = new Movie { CommunityRating = 7.0f };
+            Assert.False(RatingHelper.ApplyRating(movie, rating, RatingTarget.Both));
+            Assert.Equal(7.0f, movie.CommunityRating);
+            Assert.Null(movie.CriticRating);
+        }
+
+        [Fact]
+        public void ApplyRating_RespectsLockedItems()
+        {
+            var movie = new Movie { CommunityRating = 7.0f, CriticRating = 8.0f, IsLocked = true };
+            Assert.False(RatingHelper.ApplyRating(movie, 9.0f, RatingTarget.Both));
+            Assert.Equal(7.0f, movie.CommunityRating);
+            Assert.Equal(8.0f, movie.CriticRating);
         }
 
         [Fact]

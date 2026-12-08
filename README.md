@@ -9,8 +9,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/verybadsoldier/jellyfin-plugin-imdbratings-ng/releases"><img src="https://img.shields.io/github/v/release/verybadsoldier/jellyfin-plugin-imdbratings-ng?style=flat-square" alt="Release"></a>
-  <a href="https://jellyfin.org/"><img src="https://img.shields.io/badge/Jellyfin-10.11%20%7C%2012%2B-00a4dc?style=flat-square&logo=jellyfin&logoColor=white" alt="Jellyfin Compatibility"></a>
+  <a href="https://github.com/kirilllivanov/jellyfin-plugin-imdbratings-ng/releases"><img src="https://img.shields.io/github/v/release/kirilllivanov/jellyfin-plugin-imdbratings-ng?style=flat-square" alt="Release"></a>
+  <a href="https://jellyfin.org/"><img src="https://img.shields.io/badge/Jellyfin-12.4%2B-00a4dc?style=flat-square&logo=jellyfin&logoColor=white" alt="Jellyfin Compatibility"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg?style=flat-square" alt="License: GPL v3"></a>
 </p>
 
@@ -29,9 +29,9 @@
 > 1. In Jellyfin, navigate to **Dashboard** > **Plugins** > **Repositories**.
 > 2. Update your existing repository URL to:
 >    ```text
->    https://verybadsoldier.github.io/jellyfin-plugin-imdbratings-ng/manifest.json
+>    https://kirilllivanov.github.io/jellyfin-plugin-imdbratings-ng/manifest.json
 >    ```
-> *(Your existing plugin configuration and cached ratings database will automatically and safely migrate to the NG version on startup).*
+> *(Your existing plugin configuration and cached ratings database migrate to the NG version on startup. Older cache schemas are migrated locally on first use, preserving cached data and download timestamps.)*
 
 > [!NOTE]
 > **Drastically Reduced Memory Footprint (v4.0.0+):**
@@ -42,7 +42,7 @@
 * ⭐ **Official IMDb Ratings:** Fetches ratings directly from the official IMDb flat-file dataset (`title.ratings.tsv.gz`). No web scraping, no API keys, and no rate limits.
 * 🎬 **Automated Episode IMDb ID Resolution:** TV episodes often lack IMDb IDs from primary metadata providers (such as TMDb). The plugin automatically resolves missing episode IMDb IDs in-memory by matching the parent Series IMDb ID, Season number, and Episode number against IMDb's official `title.episode.tsv.gz` dataset to fetch ratings, without altering stored episode provider IDs.
 * 🎯 **Flexible Rating Target:** Choose whether IMDb scores are saved as Community Rating, Critic Rating, or both to best fit your client UI and library preferences.
-* 📊 **Calculated Season Ratings:** IMDb only provides ratings at the episode level. This plugin automatically computes and assigns weighted/average ratings for entire TV seasons based on their rated episodes.
+* 📊 **Calculated Season Ratings:** IMDb only provides ratings at the episode level. This plugin automatically computes and assigns arithmetic mean ratings for entire TV seasons based on their rated episodes.
 * ⚡ **Ultra-Low Memory Footprint:** Cached in a compact, indexed SQLite database for fast lookups with near-zero idle RAM usage.
 * 🔄 **Automatic Background Sync:** A built-in Jellyfin Scheduled Task keeps ratings fresh as IMDb scores update over time (runs daily at 3:00 AM by default).
 * 🧩 **Seamless Provider Integration:** Plugs directly into Jellyfin's native metadata downloaders pipeline for Movies, Series, Seasons, and Episodes.
@@ -52,6 +52,8 @@
 
 ## 🚀 Installation
 
+Requires **Jellyfin 12.4.0 or newer**. Earlier server versions are unsupported.
+
 ### Method 1: Jellyfin Plugin Repository (Recommended)
 
 1. In your Jellyfin server interface, navigate to **Dashboard** > **Plugins** > **Repositories**.
@@ -60,7 +62,7 @@
    * **Repository Name:** `IMDb Ratings NG`
    * **Repository URL:**
      ```text
-     https://verybadsoldier.github.io/jellyfin-plugin-imdbratings-ng/manifest.json
+     https://kirilllivanov.github.io/jellyfin-plugin-imdbratings-ng/manifest.json
      ```
 4. Click **Save**.
 5. Switch to the **Catalog** tab, find **IMDb Ratings NG**, and click **Install**.
@@ -68,7 +70,7 @@
 
 ### Method 2: Manual ZIP Installation
 
-1. Download the latest release `.zip` from the [Releases](https://github.com/verybadsoldier/jellyfin-plugin-imdbratings-ng/releases) page.
+1. Download the latest release `.zip` from the [Releases](https://github.com/kirilllivanov/jellyfin-plugin-imdbratings-ng/releases) page.
 2. Extract the `.zip` archive into your Jellyfin server's `plugins` folder (e.g., `plugins/IMDbRatingsNg`).
 3. **Restart** your Jellyfin server.
 
@@ -125,7 +127,8 @@ To keep your library's ratings synchronized as community scores change on IMDb, 
 2. The flat-file dataset is extracted and stored locally in a lightweight, indexed SQLite database.
 3. When Jellyfin scans media or executes the scheduled task, the plugin matches the item's stored IMDb ID against the SQLite database and updates the rating.
 4. If an episode lacks an IMDb ID (common with upstream metadata providers like TMDb), the plugin uses the parent Series IMDb ID along with the Season and Episode numbers to look up the episode's IMDb ID in-memory and applies the official rating without altering stored provider IDs.
-5. For seasons, the plugin queries ratings of all corresponding episodes and computes the season average.
+5. For seasons, the plugin looks up each local episode in the IMDb dataset and computes the arithmetic mean of the available IMDb ratings. Ratings from other metadata providers are excluded, regardless of the selected rating target. The coverage threshold is measured against local, non-virtual episodes.
+6. Dataset timestamps are stored separately from library scan statistics. Changing a dataset URL or enabling episode ID resolution triggers a refresh on the next lookup. If a download fails, the previous usable database remains available; retries are delayed for five minutes. Datasets stream into new tables in the existing SQLite database; compressed archives are not saved. WAL mode keeps the previous ratings available during import. Once both datasets are validated, a single transaction replaces the active tables and saves the dataset timestamp and row counts. Failed or cancelled imports leave the previous snapshot intact. Library scan statistics are preserved. After each successful replacement, SQLite VACUUM reclaims unused disk space; import and compaction require temporary free disk space. Ratings are stored as integer tenths, and episode lookups join directly to ratings using the existing primary keys. Season ratings are fetched in batches through one database connection.
 
 ---
 
@@ -140,10 +143,24 @@ Primary metadata providers (such as TMDb) frequently lack external IMDb IDs for 
 
 ## 📋 Compatibility & Requirements
 
-* **Jellyfin Server:** Compatible with **Jellyfin 10.11.x** and **Jellyfin 12.x+**
+* **Jellyfin Server:** Requires **Jellyfin 12.4.0 or newer**
 * **Media Identification:** Requires media items to have an IMDb ID (`tt...`) populated via other metadata providers (TMDb, TVDb, OMDb) or local `.nfo` files.
 
 ---
+
+## Development and verification
+
+Build and run the offline test suite in a Docker container from the repository root:
+
+```sh
+docker run --rm -v "$PWD:/work" -w /work mcr.microsoft.com/dotnet/sdk:10.0 dotnet test --solution Jellyfin.Plugin.Imdb.sln --configuration Release
+```
+
+Publishing also has a regression check for stale DLLs: run the same container command with `bash tests/verify-publish.sh` instead of `dotnet test --solution Jellyfin.Plugin.Imdb.sln --configuration Release`. CI runs this check before packaging.
+
+Database schema changes use [FluentMigrator](https://github.com/fluentmigrator/fluentmigrator). Numbered migrations in `Jellyfin.Plugin.ImdbRatingsNg/Migrations` run before cache access and are recorded in SQLite's `VersionInfo` table. Pending migrations and their history commit together; failures or cancellation roll back. Existing floating point ratings are converted locally to integer tenths without downloading IMDb again. Dataset freshness is tracked separately, so migrating does not make old data fresh. The plugin refuses databases with unknown migration versions; automatic schema downgrades are unsupported.
+
+The project targets .NET 10 and Jellyfin 12.4.0. Earlier Jellyfin versions are unsupported. The tests use xUnit 4 with Microsoft.Testing.Platform, selected by global.json. CI runs these tests before packaging a release. Tests use isolated temporary databases and simulated dataset responses; they do not download IMDb datasets.
 
 ## 📄 Data Notice & License
 

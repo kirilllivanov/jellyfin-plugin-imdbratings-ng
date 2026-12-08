@@ -19,7 +19,7 @@ public static class RatingHelper
     /// <returns>True if any rating property was updated; otherwise, false.</returns>
     public static bool ApplyRating(BaseItem? item, float? rating, RatingTarget target, ILogger? logger = null)
     {
-        if (item == null || !rating.HasValue)
+        if (item == null || item.IsLocked || !rating.HasValue || !float.IsFinite(rating.Value) || rating.Value < 1 || rating.Value > 10)
         {
             return false;
         }

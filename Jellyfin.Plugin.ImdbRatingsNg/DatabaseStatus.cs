@@ -13,7 +13,7 @@ namespace Jellyfin.Plugin.ImdbRatingsNg
         public bool DatabaseExists { get; set; }
 
         /// <summary>
-        /// Gets or sets the last modified time in UTC.
+        /// Gets or sets the timestamp of the last successful dataset download in UTC.
         /// </summary>
         public DateTime? LastModifiedUtc { get; set; }
 
