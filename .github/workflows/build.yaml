@@ -16,8 +16,6 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
       artifact_name: ${{ steps.git_info.outputs.artifact_name }}
-    env:
-      PIP_BREAK_SYSTEM_PACKAGES: "true" # added this for local "act" run
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -207,10 +205,6 @@ jobs:
 
       - name: Update manifest.json
         run: |-
-          echo "::group::Installing JPRM"
-          python3 -m pip install jprm==1.1.0
-          echo "::endgroup::"
-
           RELEASE_TAG="${GITHUB_REF#refs/tags/}"
           echo "set release tag to ${RELEASE_TAG}, get release info..."
 
@@ -225,7 +219,10 @@ jobs:
           echo "::group::Updating manifest.json"
           REPO_URL="https://${{ github.repository_owner }}.github.io/${GITHUB_REPOSITORY#*/}"
           echo "repo url: ${REPO_URL}"
-          jprm repo add ./manifest.json "${ZIP_NAME}" -u "${REPO_URL}" -U "${DOWNLOAD_URL}"
+          docker run --rm -v "$PWD:/work" -w /work \
+            ghcr.io/astral-sh/uv:python3.15-trixie-slim \
+            uv run --with jprm==1.1.0 jprm repo add ./manifest.json \
+            "${ZIP_NAME}" -u "${REPO_URL}" -U "${DOWNLOAD_URL}"
           echo "::endgroup::"
 
       - name: Commit file
