@@ -54,7 +54,6 @@ jobs:
       - name: Test in Docker
         run: >-
           docker run --rm
-          --user "$(id -u):$(id -g)"
           -e DOTNET_CLI_HOME=/tmp/dotnet -e NUGET_PACKAGES=/tmp/nuget
           -v "$PWD:/work" -w /work
           mcr.microsoft.com/dotnet/sdk:10.0
@@ -63,7 +62,6 @@ jobs:
       - name: Verify repeated publish in Docker
         run: >-
           docker run --rm
-          --user "$(id -u):$(id -g)"
           -e DOTNET_CLI_HOME=/tmp/dotnet -e NUGET_PACKAGES=/tmp/nuget
           -v "$PWD:/work" -w /work
           mcr.microsoft.com/dotnet/sdk:10.0
