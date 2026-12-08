@@ -564,7 +564,7 @@ public sealed class DatabaseRefreshTests : IDisposable
         Assert.Equal(0L, await ReadScalarAsync("SELECT COUNT(*) FROM Ratings"));
         Assert.Equal(0L, await ReadScalarAsync("SELECT COUNT(*) FROM Episodes"));
         Assert.Equal(0L, await ReadScalarAsync("SELECT COUNT(*) FROM CacheMetadata"));
-        Assert.Equal(3L, await ReadScalarAsync("SELECT COUNT(*) FROM VersionInfo"));
+        Assert.Equal(4L, await ReadScalarAsync("SELECT COUNT(*) FROM VersionInfo"));
         _handler.Responder = null;
         await _manager.PrepareDatabase(Token);
         Assert.Equal(2, (await _manager.GetStatusAsync(Token)).TotalRatings);
@@ -598,7 +598,7 @@ public sealed class DatabaseRefreshTests : IDisposable
         Assert.Equal(9.3f, await _manager.GetRatingAsync("tt0959621", Token));
         Assert.Equal(new RatingResult("tt0959621", 9.3f), await _manager.LookupRatingAsync(new RatingLookup(null, "tt0903747", 1, 1), Token));
         Assert.Equal(93L, await ReadScalarAsync("SELECT RatingTenths FROM Ratings WHERE Id=959621"));
-        Assert.Equal(3L, await ReadScalarAsync("SELECT COUNT(*) FROM VersionInfo"));
+        Assert.Equal(4L, await ReadScalarAsync("SELECT COUNT(*) FROM VersionInfo"));
         Assert.Equal(0, _handler.RequestCount);
     }
 
@@ -610,7 +610,7 @@ public sealed class DatabaseRefreshTests : IDisposable
         await _manager.PrepareDatabase(Token);
         Assert.Equal(93L, await ReadScalarAsync("SELECT RatingTenths FROM Ratings WHERE Id=959621"));
         Assert.Equal("integer", await ReadScalarAsync("SELECT typeof(RatingTenths) FROM Ratings LIMIT 1"));
-        Assert.Equal(3L, await ReadScalarAsync("SELECT COUNT(*) FROM VersionInfo"));
+        Assert.Equal(4L, await ReadScalarAsync("SELECT COUNT(*) FROM VersionInfo"));
         Assert.Equal(1, (await _manager.GetStatusAsync(Token)).TotalRatings);
         Assert.Equal(1, (await _manager.GetStatusAsync(Token)).TotalEpisodes);
         Assert.Equal(0, _handler.RequestCount);
@@ -631,7 +631,7 @@ public sealed class DatabaseRefreshTests : IDisposable
             "INSERT INTO Ratings VALUES(1,85.5)",
             "INSERT INTO Episodes VALUES(0,1,1,1)",
             "INSERT INTO Episodes VALUES(1,-1,1,1)",
-            "INSERT INTO Episodes VALUES(1,1,0,1)",
+            "INSERT INTO Episodes VALUES(1,1,-1,1)",
             "INSERT INTO Episodes VALUES(1,1,1,-1)"
         })
         {
@@ -666,7 +666,7 @@ public sealed class DatabaseRefreshTests : IDisposable
             tt0000000	tt0000002	1	1
             tt0000001	tt0000000	1	1
             tt0000001	tt0000002	-1	1
-            tt0000001	tt0000002	1	0
+            tt0000001	tt0000002	1	-1
             """);
         Assert.Equal(1, await IMDbRatingsManager.ImportEpisodesAsync(connection, episodes, Token));
     }
@@ -754,6 +754,24 @@ public sealed class DatabaseRefreshTests : IDisposable
             await Continue.Task.WaitAsync(cancellationToken);
             return await base.ReadAsync(buffer, cancellationToken);
         }
+    }
+
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task RefreshImportsAndResolvesEpisodeZero(int seasonNumber)
+    {
+        _config.EnableEpisodeResolution = true;
+        _handler.Responder = (request, _) => Task.FromResult(DatasetHandler.GzipResponse(
+            request.RequestUri!.AbsolutePath.Contains("episodes", StringComparison.Ordinal)
+                ? $"tconst\tparentTconst\tseasonNumber\tepisodeNumber\ntt0959621\ttt0903747\t{seasonNumber}\t0\n"
+                : Ratings));
+        Assert.Equal("tt0959621", await _manager.GetEpisodeImdbIdAsync("tt0903747", seasonNumber, 0, Token));
+        Assert.Equal(new RatingResult("tt0959621", 9.0f),
+            await _manager.LookupRatingAsync(new RatingLookup(null, "tt0903747", seasonNumber, 0), Token));
+        Assert.Null(await _manager.GetEpisodeImdbIdAsync("tt0903747", seasonNumber, -1, Token));
+        Assert.Equal(1, (await _manager.GetStatusAsync(Token)).TotalEpisodes);
     }
 
     private sealed class CancellingReader(CancellationTokenSource cancellation) : StringReader(Ratings)

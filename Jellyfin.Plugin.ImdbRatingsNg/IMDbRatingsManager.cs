@@ -454,7 +454,7 @@ namespace Jellyfin.Plugin.ImdbRatingsNg
                 }
                 else if (string.IsNullOrWhiteSpace(lookup.ImdbId) && resolveEpisodes
                     && TryParseImdbId(lookup.SeriesImdbId, out int parent)
-                    && lookup.SeasonNumber is >= 0 && lookup.EpisodeNumber is > 0)
+                    && lookup.SeasonNumber is >= 0 && lookup.EpisodeNumber is >= 0)
                 {
                     parsed.Add((i, null, parent, lookup.SeasonNumber, lookup.EpisodeNumber));
                 }
@@ -760,7 +760,7 @@ namespace Jellyfin.Plugin.ImdbRatingsNg
                     && parentSpan.StartsWith("tt", StringComparison.Ordinal) && int.TryParse(parentSpan.Slice(2), NumberStyles.None, CultureInfo.InvariantCulture, out int parentId)
                     && int.TryParse(seasonSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out int seasonNum)
                     && int.TryParse(episodeSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out int episodeNum)
-                    && episodeId > 0 && parentId > 0 && seasonNum >= 0 && episodeNum > 0)
+                    && episodeId > 0 && parentId > 0 && seasonNum >= 0 && episodeNum >= 0)
                 {
                     parentParam.Value = parentId;
                     seasonParam.Value = seasonNum;
@@ -840,7 +840,7 @@ namespace Jellyfin.Plugin.ImdbRatingsNg
 
             return ratings
                 ? $"CREATE TABLE IF NOT EXISTS {table} (Id INTEGER PRIMARY KEY CHECK (Id > 0), RatingTenths INTEGER NOT NULL CHECK (typeof(RatingTenths) = 'integer' AND RatingTenths BETWEEN 10 AND 100))"
-                : $"CREATE TABLE IF NOT EXISTS {table} (ParentId INTEGER NOT NULL CHECK (ParentId > 0), Season INTEGER NOT NULL CHECK (Season >= 0), Episode INTEGER NOT NULL CHECK (Episode > 0), Id INTEGER NOT NULL CHECK (Id > 0), PRIMARY KEY (ParentId, Season, Episode)) WITHOUT ROWID";
+                : $"CREATE TABLE IF NOT EXISTS {table} (ParentId INTEGER NOT NULL CHECK (ParentId > 0), Season INTEGER NOT NULL CHECK (Season >= 0), Episode INTEGER NOT NULL CHECK (Episode >= 0), Id INTEGER NOT NULL CHECK (Id > 0), PRIMARY KEY (ParentId, Season, Episode)) WITHOUT ROWID";
         }
 
         [SuppressMessage("Security", "CA2100", Justification = "CreateTableSql receives the constant Episodes_new and validates its table name.")]

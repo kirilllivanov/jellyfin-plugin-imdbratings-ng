@@ -27,7 +27,7 @@ public sealed class CompactRatings : ForwardOnlyMigration
             CREATE TABLE Episodes_migration (
                 ParentId INTEGER NOT NULL CHECK (ParentId > 0),
                 Season INTEGER NOT NULL CHECK (Season >= 0),
-                Episode INTEGER NOT NULL CHECK (Episode > 0),
+                Episode INTEGER NOT NULL CHECK (Episode >= 0),
                 Id INTEGER NOT NULL CHECK (Id > 0),
                 PRIMARY KEY (ParentId, Season, Episode)) WITHOUT ROWID;
             INSERT INTO Episodes_migration SELECT ParentId, Season, Episode, Id FROM Episodes;
