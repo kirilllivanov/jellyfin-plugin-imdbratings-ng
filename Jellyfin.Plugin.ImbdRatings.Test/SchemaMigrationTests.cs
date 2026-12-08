@@ -55,8 +55,8 @@ public sealed class SchemaMigrationTests : IDisposable
     {
         using var connection = await OpenAsync();
         Assert.True(DatabaseMigrations.Upgrade(connection, NullLogger.Instance, Token));
-        Assert.Equal(4L, await ScalarAsync(connection, "SELECT COUNT(*) FROM VersionInfo"));
-        Assert.Equal("1,2,3,4", await ScalarAsync(connection, "SELECT group_concat(Version, ',') FROM (SELECT Version FROM VersionInfo ORDER BY Version)"));
+        Assert.Equal(5L, await ScalarAsync(connection, "SELECT COUNT(*) FROM VersionInfo"));
+        Assert.Equal("1,2,3,4,5", await ScalarAsync(connection, "SELECT group_concat(Version, ',') FROM (SELECT Version FROM VersionInfo ORDER BY Version)"));
         Assert.Equal(0L, await ScalarAsync(connection, "SELECT COUNT(*) FROM Ratings"));
         Assert.Equal(0L, await ScalarAsync(connection, "SELECT COUNT(*) FROM CacheMetadata"));
         var history = await ScalarAsync(connection, "SELECT group_concat(AppliedOn, ',') FROM VersionInfo");
@@ -117,7 +117,7 @@ public sealed class SchemaMigrationTests : IDisposable
         await ExecuteAsync(connection, "UPDATE Ratings SET Rating=9.3 WHERE Id=1");
         Assert.True(DatabaseMigrations.Upgrade(connection, NullLogger.Instance, Token));
         Assert.Equal(93L, await ScalarAsync(connection, "SELECT RatingTenths FROM Ratings WHERE Id=1"));
-        Assert.Equal(4L, await ScalarAsync(connection, "SELECT COUNT(*) FROM VersionInfo"));
+        Assert.Equal(5L, await ScalarAsync(connection, "SELECT COUNT(*) FROM VersionInfo"));
     }
 
     [Fact]
@@ -142,7 +142,7 @@ public sealed class SchemaMigrationTests : IDisposable
         DatabaseMigrations.Upgrade(connection, NullLogger.Instance, Token);
         await ExecuteAsync(connection, "INSERT INTO VersionInfo(Version, AppliedOn, Description) VALUES(999, CURRENT_TIMESTAMP, 'future plugin')");
         Assert.Throws<NotSupportedException>(() => DatabaseMigrations.Upgrade(connection, NullLogger.Instance, Token));
-        Assert.Equal(5L, await ScalarAsync(connection, "SELECT COUNT(*) FROM VersionInfo"));
+        Assert.Equal(6L, await ScalarAsync(connection, "SELECT COUNT(*) FROM VersionInfo"));
     }
 
     [Fact]
@@ -171,7 +171,7 @@ public sealed class SchemaMigrationTests : IDisposable
             """);
         Assert.True(DatabaseMigrations.Upgrade(connection, NullLogger.Instance, Token));
         Assert.Equal("2026-12-01T12:00:00Z", await ScalarAsync(connection, "SELECT AppliedOn FROM VersionInfo WHERE Version=1"));
-        Assert.Equal(4L, await ScalarAsync(connection, "SELECT COUNT(*) FROM VersionInfo"));
+        Assert.Equal(5L, await ScalarAsync(connection, "SELECT COUNT(*) FROM VersionInfo"));
         Assert.Equal(93L, await ScalarAsync(connection, "SELECT RatingTenths FROM Ratings WHERE Id=1"));
         Assert.False(DatabaseMigrations.Upgrade(connection, NullLogger.Instance, Token));
     }
@@ -201,7 +201,7 @@ public sealed class SchemaMigrationTests : IDisposable
         await manager.SaveLibraryEpisodeStatsAsync(200, 40, 35, DateTime.UtcNow, Token);
         using var observer = await OpenAsync();
         Assert.Equal(93L, await ScalarAsync(observer, "SELECT RatingTenths FROM Ratings WHERE Id=1"));
-        Assert.Equal(4L, await ScalarAsync(observer, "SELECT COUNT(*) FROM VersionInfo"));
+        Assert.Equal(5L, await ScalarAsync(observer, "SELECT COUNT(*) FROM VersionInfo"));
         Assert.Equal(200L, await ScalarAsync(observer, "SELECT EpisodesTotal FROM LibraryStats"));
         Assert.Equal(0L, await ScalarAsync(observer, "PRAGMA freelist_count"));
         Assert.Equal("2026-12-01T12:34:56Z", await ScalarAsync(observer, "SELECT UpdatedUtc FROM CacheMetadata"));
@@ -219,7 +219,7 @@ public sealed class SchemaMigrationTests : IDisposable
         Assert.Equal(93L, await ScalarAsync(connection, "SELECT RatingTenths FROM Ratings WHERE Id=1"));
         Assert.Equal(3L, await ScalarAsync(connection, "SELECT EpisodesCount FROM CacheMetadata"));
         Assert.Equal("2026-12-01T12:34:56Z", await ScalarAsync(connection, "SELECT UpdatedUtc FROM CacheMetadata"));
-        Assert.Equal(4L, await ScalarAsync(connection, "SELECT COUNT(*) FROM VersionInfo"));
+        Assert.Equal(5L, await ScalarAsync(connection, "SELECT COUNT(*) FROM VersionInfo"));
         Assert.Equal("ok", await ScalarAsync(connection, "PRAGMA integrity_check"));
     }
 
@@ -239,7 +239,7 @@ public sealed class SchemaMigrationTests : IDisposable
             INSERT INTO Episodes_old SELECT ParentId,Season,Episode,Id FROM Episodes;
             DROP TABLE Episodes;
             ALTER TABLE Episodes_old RENAME TO Episodes;
-            DELETE FROM VersionInfo WHERE Version=4;
+            DELETE FROM VersionInfo WHERE Version>=4;
             """);
         var previousHistory = await ScalarAsync(connection, "SELECT group_concat(AppliedOn, ',') FROM VersionInfo WHERE Version<4");
         Assert.True(DatabaseMigrations.Upgrade(connection, NullLogger.Instance, Token));
@@ -249,6 +249,24 @@ public sealed class SchemaMigrationTests : IDisposable
         Assert.Equal(1L, await ScalarAsync(connection, "SELECT Id FROM Episodes WHERE ParentId=10 AND Season=1 AND Episode=0"));
         Assert.Equal("2026-12-01T12:34:56Z", await ScalarAsync(connection, "SELECT UpdatedUtc FROM CacheMetadata"));
         await Assert.ThrowsAsync<SqliteException>(() => ExecuteAsync(connection, "INSERT INTO Episodes VALUES(10,1,-1,1)"));
+        Assert.False(DatabaseMigrations.Upgrade(connection, NullLogger.Instance, Token));
+    }
+
+
+    [Fact]
+    public async Task PreviouslyMigratedCacheWithoutMetadataGetsCountsAndUnknownTimestamp()
+    {
+        using var connection = await OpenAsync();
+        await CreateLegacySchemaAsync(connection);
+        DatabaseMigrations.Upgrade(connection, NullLogger.Instance, Token);
+        await ExecuteAsync(connection, "DELETE FROM VersionInfo WHERE Version=5; DELETE FROM CacheMetadata");
+        Assert.True(DatabaseMigrations.Upgrade(connection, NullLogger.Instance, Token));
+        Assert.Equal(2L, await ScalarAsync(connection, "SELECT RatingsCount FROM CacheMetadata"));
+        Assert.Equal(2L, await ScalarAsync(connection, "SELECT EpisodesCount FROM CacheMetadata"));
+        Assert.Equal(DBNull.Value, await ScalarAsync(connection, "SELECT UpdatedUtc FROM CacheMetadata"));
+        Assert.Equal(string.Empty, await ScalarAsync(connection, "SELECT Settings FROM CacheMetadata"));
+        Assert.Equal(5L, await ScalarAsync(connection, "SELECT COUNT(*) FROM VersionInfo"));
+        Assert.Equal(25L, await ScalarAsync(connection, "SELECT EpisodesResolved FROM LibraryStats"));
         Assert.False(DatabaseMigrations.Upgrade(connection, NullLogger.Instance, Token));
     }
 

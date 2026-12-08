@@ -119,8 +119,8 @@ namespace Jellyfin.Plugin.ImdbRatingsNg
                 var settings = GetCacheSettings(config);
                 var metadata = await ReadCacheMetadataAsync(cancellationToken).ConfigureAwait(false);
                 int interval = config.DatabaseRefreshIntervalHours > 0 ? config.DatabaseRefreshIntervalHours : 24;
-                if (metadata.HasValue && metadata.Value.Settings == settings
-                    && DateTime.UtcNow - metadata.Value.UpdatedUtc < TimeSpan.FromHours(interval))
+                if (metadata.HasValue && metadata.Value.UpdatedUtc.HasValue && metadata.Value.Settings == settings
+                    && DateTime.UtcNow - metadata.Value.UpdatedUtc.Value < TimeSpan.FromHours(interval))
                 {
                     return;
                 }
@@ -223,7 +223,7 @@ namespace Jellyfin.Plugin.ImdbRatingsNg
             return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture);
         }
 
-        private async Task<(DateTime UpdatedUtc, string Settings, int RatingsCount, int EpisodesCount)?> ReadCacheMetadataAsync(CancellationToken cancellationToken)
+        private async Task<(DateTime? UpdatedUtc, string Settings, int RatingsCount, int EpisodesCount)?> ReadCacheMetadataAsync(CancellationToken cancellationToken)
         {
             if (!File.Exists(_dbPath))
             {
@@ -237,9 +237,15 @@ namespace Jellyfin.Plugin.ImdbRatingsNg
                 using var command = connection.CreateCommand();
                 command.CommandText = "SELECT UpdatedUtc, Settings, RatingsCount, EpisodesCount FROM CacheMetadata WHERE Id = 1";
                 using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-                if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
-                    && DateTime.TryParse(reader.GetString(0), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var updated))
+                if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 {
+                    DateTime? updated = null;
+                    if (!await reader.IsDBNullAsync(0, cancellationToken).ConfigureAwait(false)
+                        && DateTime.TryParse(reader.GetString(0), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed))
+                    {
+                        updated = parsed;
+                    }
+
                     return (updated, reader.GetString(1), reader.GetInt32(2), reader.GetInt32(3));
                 }
             }

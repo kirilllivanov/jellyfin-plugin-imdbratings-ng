@@ -241,7 +241,7 @@
                         var date = new Date(lastModifiedUtc);
                         lastUpdatedElem.textContent = date.toLocaleString();
                     } else {
-                        lastUpdatedElem.textContent = 'Never';
+                        lastUpdatedElem.textContent = totalRatings > 0 ? 'Unknown' : 'Never';
                     }
 
                     // Library episode resolution stats

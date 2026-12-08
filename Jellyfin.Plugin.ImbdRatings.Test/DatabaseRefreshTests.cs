@@ -564,7 +564,7 @@ public sealed class DatabaseRefreshTests : IDisposable
         Assert.Equal(0L, await ReadScalarAsync("SELECT COUNT(*) FROM Ratings"));
         Assert.Equal(0L, await ReadScalarAsync("SELECT COUNT(*) FROM Episodes"));
         Assert.Equal(0L, await ReadScalarAsync("SELECT COUNT(*) FROM CacheMetadata"));
-        Assert.Equal(4L, await ReadScalarAsync("SELECT COUNT(*) FROM VersionInfo"));
+        Assert.Equal(5L, await ReadScalarAsync("SELECT COUNT(*) FROM VersionInfo"));
         _handler.Responder = null;
         await _manager.PrepareDatabase(Token);
         Assert.Equal(2, (await _manager.GetStatusAsync(Token)).TotalRatings);
@@ -598,7 +598,7 @@ public sealed class DatabaseRefreshTests : IDisposable
         Assert.Equal(9.3f, await _manager.GetRatingAsync("tt0959621", Token));
         Assert.Equal(new RatingResult("tt0959621", 9.3f), await _manager.LookupRatingAsync(new RatingLookup(null, "tt0903747", 1, 1), Token));
         Assert.Equal(93L, await ReadScalarAsync("SELECT RatingTenths FROM Ratings WHERE Id=959621"));
-        Assert.Equal(4L, await ReadScalarAsync("SELECT COUNT(*) FROM VersionInfo"));
+        Assert.Equal(5L, await ReadScalarAsync("SELECT COUNT(*) FROM VersionInfo"));
         Assert.Equal(0, _handler.RequestCount);
     }
 
@@ -610,7 +610,7 @@ public sealed class DatabaseRefreshTests : IDisposable
         await _manager.PrepareDatabase(Token);
         Assert.Equal(93L, await ReadScalarAsync("SELECT RatingTenths FROM Ratings WHERE Id=959621"));
         Assert.Equal("integer", await ReadScalarAsync("SELECT typeof(RatingTenths) FROM Ratings LIMIT 1"));
-        Assert.Equal(4L, await ReadScalarAsync("SELECT COUNT(*) FROM VersionInfo"));
+        Assert.Equal(5L, await ReadScalarAsync("SELECT COUNT(*) FROM VersionInfo"));
         Assert.Equal(1, (await _manager.GetStatusAsync(Token)).TotalRatings);
         Assert.Equal(1, (await _manager.GetStatusAsync(Token)).TotalEpisodes);
         Assert.Equal(0, _handler.RequestCount);
@@ -772,6 +772,63 @@ public sealed class DatabaseRefreshTests : IDisposable
             await _manager.LookupRatingAsync(new RatingLookup(null, "tt0903747", seasonNumber, 0), Token));
         Assert.Null(await _manager.GetEpisodeImdbIdAsync("tt0903747", seasonNumber, -1, Token));
         Assert.Equal(1, (await _manager.GetStatusAsync(Token)).TotalEpisodes);
+    }
+
+
+    [Fact]
+    public async Task StatusShowsLegacyCacheCountsWithoutInventingDownloadTime()
+    {
+        await SeedAsync(DateTime.UtcNow, metadata: false);
+        var status = await _manager.GetStatusAsync(Token);
+        Assert.True(status.DatabaseExists);
+        Assert.Equal(2, status.TotalRatings);
+        Assert.Equal(0, status.TotalEpisodes);
+        Assert.Null(status.LastModifiedUtc);
+        Assert.False(status.IsUpdating);
+        Assert.Equal(0, _handler.RequestCount);
+        Assert.Equal(2L, await ReadScalarAsync("SELECT RatingsCount FROM CacheMetadata WHERE Id=1"));
+        Assert.Equal(DBNull.Value, await ReadScalarAsync("SELECT UpdatedUtc FROM CacheMetadata WHERE Id=1"));
+        using var second = CreateManager();
+        var repeated = await second.GetStatusAsync(Token);
+        Assert.Equal(2, repeated.TotalRatings);
+        Assert.Null(repeated.LastModifiedUtc);
+        Assert.Equal(0, _handler.RequestCount);
+    }
+
+    [Fact]
+    public async Task UnknownDownloadTimeDoesNotPreventRefreshOrReplaceOldCacheWhenOffline()
+    {
+        await SeedAsync(DateTime.UtcNow, metadata: false);
+        _handler.Responder = (_, _) => throw new HttpRequestException("Offline");
+        Assert.Equal(9.0f, await _manager.GetRatingAsync("tt0959621", Token));
+        var status = await _manager.GetStatusAsync(Token);
+        Assert.Equal(2, status.TotalRatings);
+        Assert.Null(status.LastModifiedUtc);
+        Assert.Equal(1, _handler.RequestCount);
+    }
+
+    [Fact]
+    public async Task SuccessfulRefreshReplacesUnknownTimestampWithDownloadTime()
+    {
+        await SeedAsync(DateTime.UtcNow, metadata: false);
+        Assert.Null((await _manager.GetStatusAsync(Token)).LastModifiedUtc);
+        await _manager.PrepareDatabase(Token);
+        var status = await _manager.GetStatusAsync(Token);
+        Assert.Equal(2, status.TotalRatings);
+        Assert.NotNull(status.LastModifiedUtc);
+        Assert.Equal(1, _handler.RequestCount);
+    }
+
+    [Fact]
+    public async Task EmptyCacheIsNotReportedAsDownloaded()
+    {
+        await _manager.SaveLibraryEpisodeStatsAsync(6, 0, 0, DateTime.UtcNow, Token);
+        var status = await _manager.GetStatusAsync(Token);
+        Assert.True(status.DatabaseExists);
+        Assert.Null(status.TotalRatings);
+        Assert.Null(status.LastModifiedUtc);
+        Assert.Equal(0L, await ReadScalarAsync("SELECT COUNT(*) FROM CacheMetadata"));
+        Assert.Equal(0, _handler.RequestCount);
     }
 
     private sealed class CancellingReader(CancellationTokenSource cancellation) : StringReader(Ratings)
