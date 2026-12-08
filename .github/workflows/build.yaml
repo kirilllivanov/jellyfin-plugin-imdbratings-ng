@@ -46,11 +46,6 @@ jobs:
           echo "DOTNET_TARGET=${TARGET_FRAMEWORK}" >> "$GITHUB_ENV"
           echo "DOTNET_VERSION=${DOTNET_VERSION}" >> "$GITHUB_ENV"
 
-      - name: Setup .NET
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          dotnet-version: "${{ env.DOTNET_VERSION }}"
-
       - name: Test in Docker
         run: >-
           docker run --rm
@@ -123,13 +118,24 @@ jobs:
           mkdir -p ./artifacts
           echo -e "$CHANGELOG" > ./artifacts/changelog.md
           
-      - name: Build Jellyfin Plugin
-        uses: oddstr13/jellyfin-plugin-repository-manager@9497a0a499416cc572ed2e07a391d9f943a37b4d # v1.1.1
-        id: jprm
-        with:
-          dotnet-target: "${{ env.DOTNET_TARGET }}"
-          path: '.'
-          output: './artifacts'
+      - name: Publish Jellyfin Plugin in Docker
+        run: >-
+          docker run --rm
+          -e DOTNET_CLI_HOME=/tmp/dotnet -e NUGET_PACKAGES=/tmp/nuget
+          -v "$PWD:/work" -w /work
+          mcr.microsoft.com/dotnet/sdk:10.0
+          dotnet publish Jellyfin.Plugin.ImdbRatingsNg/Jellyfin.Plugin.ImdbRatingsNg.csproj
+          --configuration Release --output /work/artifacts/publish
+          -p:Version="${{ steps.meta.outputs.version }}"
+
+      - name: Package Jellyfin Plugin in Docker
+        run: >-
+          docker run --rm -e CLEAN_VERSION
+          -v "$PWD:/work" -w /work
+          ghcr.io/astral-sh/uv:python3.15-trixie-slim
+          uv run --with jprm==1.1.0 python -c
+          'import jprm, os; print(jprm.package_plugin("/work", build_cfg=jprm.get_config("/work"), version=os.environ["CLEAN_VERSION"], binary_path="/work/artifacts/publish", output="/work/artifacts"))'
+
       - name: Generate Artifact Name
         id: git_info
         run: |
